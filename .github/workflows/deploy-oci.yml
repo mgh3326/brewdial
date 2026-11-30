@@ -20,12 +20,17 @@ name: Deploy OCI (shiftgate)
 #   workflow_dispatch dry_run=true    → dry run
 #   workflow_dispatch dry_run=false   → release (only when run on the production tip)
 #   push to `production`              → release
+#   successful Deploy stage on main   → release unless migration changes are held
 # A release fails unless the commit is on main's history, whatever the ref.
 #
 # Rollback is a host command, not a rebuild: `shiftgate rollback brewdial-api-mysql`
 # (see docs/runbooks/oci-heatwave-cutover.md).
 
 on:
+  workflow_run:
+    workflows: ["Deploy stage"]
+    types: [completed]
+    branches: [main]
   push:
     branches: [production]
   pull_request:
@@ -46,8 +51,7 @@ on:
         type: boolean
         default: true
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   # PR dry runs get their own group so they never queue behind a release.
@@ -60,10 +64,80 @@ env:
   SERVICE: brewdial-api-mysql
 
 jobs:
+  auto-mode:
+    name: Check automatic release candidate
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'workflow_run' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      tip: ${{ steps.mode.outputs.tip }}
+    steps:
+      - name: Checkout the verified candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Decide automatic release mode
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ github.event.workflow_run.head_sha }}
+          DEPLOY_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$CANDIDATE" ]
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${DEPLOY_RUN_ID}"
+          status="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${CANDIDATE}/statuses" \
+            --jq '.[] | select(.context == "deploy-ok") | [.state, .target_url] | @tsv' | sed -n '1p')"
+          if [ "$status" != "$(printf 'success\t%s' "$run_url")" ]; then
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "Skipping \`$CANDIDATE\`: no current successful deploy-ok for this Deploy stage run." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git fetch --no-tags origin main production
+          tip="$(git rev-parse origin/production)"
+          if ! git merge-base --is-ancestor HEAD origin/main ||
+             ! git merge-base --is-ancestor "$tip" HEAD; then
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "Skipping \`$CANDIDATE\`: candidate is off main or would not fast-forward production." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          migrations="$(git diff --no-renames --name-only "$tip..HEAD" -- \
+            packages/db/migrations-mysql/ packages/db/scripts/migrate.ts)"
+          if [ -n "$migrations" ]; then
+            echo "mode=held" >> "$GITHUB_OUTPUT"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${CANDIDATE}" \
+              -f context=auto-release -f state=pending -f 'description=held: migration — release by hand'
+            {
+              echo "Held \`$CANDIDATE\`: migration changes since production."
+              printf '\n```text\n%s\n```\n' "$migrations"
+              echo "After taking a backup, run \`git push origin ${CANDIDATE}:production\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "mode=release" >> "$GITHUB_OUTPUT"
+          echo "tip=$tip" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build & push image (arm64)
+    needs: auto-mode
     # Fork PRs get a read-only token and cannot push, so they have no digest.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'workflow_run' ||
+       (needs.auto-mode.result == 'success' && needs.auto-mode.outputs.mode == 'release')) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -77,6 +151,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           # Full history for the main-ancestor guard.
           fetch-depth: 0
 
@@ -131,6 +206,7 @@ jobs:
   plan:
     name: Plan (print the shiftgate command)
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Print the host command
@@ -146,7 +222,7 @@ jobs:
           if [ "${MODE}" = dry-run ]; then
             echo "DRY RUN: production tag untouched; the host follower sees nothing new."
           else
-            echo "RELEASE: production tag moved; the host follower deploys it within minutes."
+            echo "RELEASE PLAN: the host follower deploys after the production tag moves."
           fi
           {
             echo "## Deploy OCI (shiftgate) — ${MODE}"
@@ -161,8 +237,10 @@ jobs:
 
   release:
     name: Release (move the production tag)
-    needs: [build, plan]
-    if: needs.build.outputs.mode == 'deploy'
+    needs: [auto-mode, build, plan]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' &&
+      needs.build.outputs.mode == 'deploy'
     runs-on: ubuntu-latest
     # Keeps the environment gate (required reviewers, branch rules) on the step
     # that now triggers the host deploy.
@@ -172,16 +250,60 @@ jobs:
       group: oci-release-production-tag
       cancel-in-progress: false
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
+
+      - name: Fast-forward production for automatic release
+        id: advance
+        if: github.event_name == 'workflow_run'
+        env:
+          CHECKED_TIP: ${{ needs.auto-mode.outputs.tip }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin production
+          tip="$(git rev-parse origin/production)"
+          skip() {
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Skipping automatic release: production changed after the migration check." >> "$GITHUB_STEP_SUMMARY"
+          }
+          if [ "$tip" != "$CHECKED_TIP" ] || ! git merge-base --is-ancestor "$tip" HEAD; then
+            skip
+            exit 0
+          fi
+
+          # Verify the push sees the same tip as the migration check. Git also
+          # rejects a ref update if the server tip changes after advertisement.
+          hooks="$(mktemp -d)"
+          trap 'rm -rf "$hooks"' EXIT
+          cat > "$hooks/pre-push" <<'EOF'
+          #!/usr/bin/env bash
+          set -eu
+          while read -r local_ref local_sha remote_ref remote_sha; do
+            if [ "$remote_ref" != refs/heads/production ] || [ "$remote_sha" != "$CHECKED_TIP" ]; then
+              touch "${PUSH_TIP_CHANGED}"
+              exit 1
+            fi
+          done
+          EOF
+          chmod +x "$hooks/pre-push"
+          if ! PUSH_TIP_CHANGED="$hooks/tip-changed" git -c "core.hooksPath=$hooks" push origin HEAD:refs/heads/production; then
+            git fetch --no-tags origin production
+            if [ -f "$hooks/tip-changed" ] || [ "$(git rev-parse origin/production)" != "$tip" ]; then
+              skip
+              exit 0
+            fi
+            exit 1
+          fi
 
       - name: Refuse a stale release
         id: fresh
+        if: steps.advance.outputs.skip != 'true'
         run: |
           set -euo pipefail
           git fetch --no-tags origin production
