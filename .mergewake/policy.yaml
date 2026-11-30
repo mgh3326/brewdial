@@ -15,7 +15,7 @@ blocking:
     reason: Policy changes can authorize irreversible automation before a revert.
   - paths: ['packages/db/migrations/**', 'packages/db/migrations-mysql/**', 'supabase/**']
     reason: Schema and data migrations alter persistent data before a revert.
-  - paths: ['deploy/**', '.github/workflows/deploy-oci.yml']
+  - paths: ['deploy/**', '.github/workflows/deploy-oci.yml', '.github/workflows/deploy.yml', '.github/workflows/main.yml']
     reason: Deploy and host configuration change the running service before a revert.
 review_gate:
   land: graded
