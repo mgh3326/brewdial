@@ -55,7 +55,11 @@ permissions: {}
 
 concurrency:
   # PR dry runs get their own group so they never queue behind a release.
-  group: ${{ github.event_name == 'pull_request' && format('deploy-oci-dry-run-{0}', github.ref) || 'deploy-oci-production' }}
+  # Automatic candidates only join the shared release queue after mode selection.
+  group: ${{
+    github.event_name == 'pull_request' && format('deploy-oci-dry-run-{0}', github.ref) ||
+    github.event_name == 'workflow_run' && format('deploy-oci-candidate-{0}', github.run_id) ||
+    'deploy-oci-production' }}
   cancel-in-progress: false
 
 env:
@@ -113,7 +117,7 @@ jobs:
           fi
 
           migrations="$(git diff --no-renames --name-only "$tip..HEAD" -- \
-            packages/db/migrations-mysql/ packages/db/scripts/migrate.ts)"
+            packages/db/migrations-mysql/ packages/db/scripts/migrate.ts packages/db/scripts/migrate-mysql.ts)"
           if [ -n "$migrations" ]; then
             echo "mode=held" >> "$GITHUB_OUTPUT"
             gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${CANDIDATE}" \
@@ -268,6 +272,10 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin production
           tip="$(git rev-parse origin/production)"
+          if [ "$tip" = "$(git rev-parse HEAD)" ]; then
+            # A prior attempt may have pushed the branch before the tag move failed.
+            exit 0
+          fi
           skip() {
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "Skipping automatic release: production changed after the migration check." >> "$GITHUB_STEP_SUMMARY"

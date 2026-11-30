@@ -73,6 +73,13 @@ migration="$(git rev-parse HEAD)"
 echo later >> clean.txt
 commit later
 later="$(git rev-parse HEAD)"
+git checkout -q -b runner "$clean"
+mkdir -p packages/db/scripts
+echo runner > packages/db/scripts/migrate-mysql.ts
+commit runner
+runner="$(git rev-parse HEAD)"
+git checkout -q main
+git merge -q --no-ff runner -m 'Keep runner-only candidate on main history'
 git push -q origin main production
 
 # Stub the status API. All refs and pushes in this test are local.
@@ -127,6 +134,7 @@ check_mode 'candidate behind production' skip "$older" success main
 check_mode 'clean commit after held migration' held "$later" success main
 check_mode 'manual Deploy stage' skip "$clean" success main workflow_dispatch
 STATUS_URL="${STATUS_URL%/*}/13" check_mode 'deploy-ok from another run' skip "$clean" success main
+check_mode 'MySQL runner-only change' held "$runner" success main
 
 : > "$GITHUB_OUTPUT"
 EVENT_NAME=pull_request DRY_RUN_INPUT= bash "$fixture/build-mode"
@@ -153,8 +161,20 @@ grep -Fxq skip=false "$GITHUB_OUTPUT"
 [ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" = "$clean" ]
 echo 'checked production tip → fast-forward, stale check accepts candidate'
 
+# A failed tag move can leave the branch already advanced on a release retry.
+: > "$GITHUB_OUTPUT"
+CHECKED_TIP="$live" bash "$fixture/advance" 2>"$fixture/git.log"
+bash "$fixture/freshness" 2>>"$fixture/git.log"
+[ "$(cat "$GITHUB_OUTPUT")" = skip=false ]
+echo 'retry after branch advance → stale check accepts the same candidate'
+
 : > "$GITHUB_OUTPUT"
 git checkout -q --detach "$live"
 bash "$fixture/freshness" 2>"$fixture/git.log"
 grep -Fxq skip=true "$GITHUB_OUTPUT"
 echo 'old production tip → stale check skips'
+
+# Pin the workflow-level routing which prevents ineligible and held completions
+# from evicting a pending manual workflow before the mode job can run.
+grep -Fq "github.event_name == 'workflow_run' && format('deploy-oci-candidate-{0}', github.run_id) ||" "$workflow"
+echo 'Deploy stage completions → isolated workflow group before release admission'
