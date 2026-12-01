@@ -70,6 +70,7 @@ env:
     packages/db/migrations-mysql/
     packages/db/scripts/migrate.ts
     packages/db/scripts/migrate-mysql.ts
+    packages/db/src/vendor.ts
 
 jobs:
   auto-mode:
@@ -243,19 +244,19 @@ jobs:
 
   release:
     name: Release (move the production tag)
-    needs: [build, plan]
+    needs: [auto-mode, build, plan]
     if: >-
       !cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' &&
+      (github.event_name != 'workflow_run' || needs.auto-mode.outputs.mode == 'release') &&
       needs.build.outputs.mode == 'deploy'
     runs-on: ubuntu-latest
     # Keeps the environment gate (required reviewers, branch rules) on the step
     # that now triggers the host deploy.
     environment: oci-production
-    # Serialize tag updates without evicting an already-queued manual release.
+    # Serialize tag updates; a newer queued release can replace a pending one.
     concurrency:
       group: oci-release-production-tag
       cancel-in-progress: false
-      queue: max
     permissions:
       contents: write
       packages: write
@@ -274,17 +275,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin production
+          git fetch --no-tags origin main production
           tip="$(git rev-parse origin/production)"
           candidate="$(git rev-parse HEAD)"
-          if [ "$tip" = "$candidate" ]; then
-            # A prior attempt may have pushed the branch before the tag move failed.
-            exit 0
-          fi
           skip() {
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "Skipping automatic release: $1" >> "$GITHUB_STEP_SUMMARY"
           }
+          if ! git merge-base --is-ancestor "$candidate" origin/main; then
+            skip "candidate is no longer on main."
+            exit 0
+          fi
+          if [ "$tip" = "$candidate" ]; then
+            # A prior attempt may have pushed the branch before the tag move failed.
+            exit 0
+          fi
           if ! git merge-base --is-ancestor "$tip" "$candidate"; then
             skip "candidate would not fast-forward production."
             exit 0
@@ -322,7 +327,12 @@ jobs:
           if ! REVALIDATED_TIP="$tip" PUSH_TIP_CHANGED="$hooks/tip-changed" \
             git -c "core.hooksPath=$hooks" push origin HEAD:refs/heads/production; then
             git fetch --no-tags origin production
-            if [ -f "$hooks/tip-changed" ] || [ "$(git rev-parse origin/production)" != "$tip" ]; then
+            current_tip="$(git rev-parse origin/production)"
+            if [ "$current_tip" = "$candidate" ]; then
+              # The server may have updated the branch before the push failed.
+              exit 0
+            fi
+            if [ -f "$hooks/tip-changed" ] || [ "$current_tip" != "$tip" ]; then
               skip "production changed after the migration check."
               exit 0
             fi

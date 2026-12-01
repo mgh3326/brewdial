@@ -81,8 +81,15 @@ mkdir -p packages/db/scripts
 echo runner > packages/db/scripts/migrate-mysql.ts
 commit runner
 runner="$(git rev-parse HEAD)"
+git checkout -q -b vendor "$clean"
+mkdir -p packages/db/src
+echo vendor > packages/db/src/vendor.ts
+commit vendor
+vendor="$(git rev-parse HEAD)"
 git checkout -q main
 git merge -q --no-ff runner -m 'Keep runner-only candidate on main history'
+git merge -q --no-ff vendor -m 'Keep vendor-only candidate on main history'
+main_tip="$(git rev-parse HEAD)"
 git push -q origin main production
 
 # Stub the status API. All refs and pushes in this test are local.
@@ -141,6 +148,7 @@ check_mode 'clean commit after held migration' held "$later" success main
 check_mode 'manual Deploy stage' skip "$clean" success main workflow_dispatch
 STATUS_URL="${STATUS_URL%/*}/13" check_mode 'deploy-ok from another run' skip "$clean" success main
 check_mode 'MySQL runner-only change' held "$runner" success main
+check_mode 'migration vendor dependency only' held "$vendor" success main
 
 : > "$GITHUB_OUTPUT"
 EVENT_NAME=pull_request DRY_RUN_INPUT= bash "$fixture/build-mode"
@@ -167,6 +175,36 @@ CHECKED_TIP="$live" bash "$fixture/advance" 2>"$fixture/git.log"
 bash "$fixture/freshness" 2>>"$fixture/git.log"
 [ "$(cat "$GITHUB_OUTPUT")" = skip=false ]
 echo 'retry after branch advance → stale check accepts the same candidate'
+
+# Simulate a main rewrite after the mode checks and before the release job.
+: > "$GITHUB_OUTPUT"
+git checkout -q --detach "$next"
+git --git-dir="$fixture/origin" update-ref refs/heads/main "$clean"
+CHECKED_TIP="$clean" bash "$fixture/advance" 2>"$fixture/git.log"
+grep -Fxq skip=true "$GITHUB_OUTPUT"
+[ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" = "$clean" ]
+echo 'candidate removed from main after admission → skip'
+git --git-dir="$fixture/origin" update-ref refs/heads/main "$main_tip"
+
+# Let the real fixture push succeed, then simulate loss of its acknowledgment.
+export REAL_GIT="$(command -v git)"
+cat > "$fixture/bin/git" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+"$REAL_GIT" "$@"
+if [[ "$*" == *'push origin HEAD:refs/heads/production' ]]; then
+  exit 1
+fi
+STUB
+chmod +x "$fixture/bin/git"
+: > "$GITHUB_OUTPUT"
+CHECKED_TIP="$clean" bash "$fixture/advance" 2>"$fixture/git.log"
+bash "$fixture/freshness" 2>>"$fixture/git.log"
+[ "$(cat "$GITHUB_OUTPUT")" = skip=false ]
+[ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" = "$next" ]
+echo 'push acknowledgment lost after ref update → stale check accepts the candidate'
+rm "$fixture/bin/git"
+git --git-dir="$fixture/origin" update-ref refs/heads/production "$clean"
 
 : > "$GITHUB_OUTPUT"
 git checkout -q --detach "$next"
@@ -198,10 +236,15 @@ echo 'old production tip → stale check skips'
 grep -Fq "github.event_name == 'workflow_run' && format('deploy-oci-candidate-{0}', github.run_id) ||" "$workflow"
 echo 'Deploy stage completions → isolated workflow group before release admission'
 
+# Production writers must be inside a job that admits only release-mode
+# workflow_run candidates. Count both writers so a missing match fails closed.
 awk '
-  /group: oci-release-production-tag$/ { group = 1; next }
-  group && /^    permissions:/ { exit }
-  group && /queue: max$/ { retained = 1 }
-  END { exit !retained }
+  /^  [a-z][a-z-]*:$/ { gated = 0 }
+  /github.event_name != .workflow_run. \|\| needs.auto-mode.outputs.mode == .release./ { gated = 1 }
+  /push origin HEAD:refs\/heads\/production|--data-binary .*\/manifests\/production/ {
+    writers++
+    if (!gated) unguarded = 1
+  }
+  END { exit (writers != 2 || unguarded) }
 ' "$workflow"
-echo 'shared release group → retain queued manual jobs'
+echo 'production branch and GHCR tag writers → automatic release mode only'
