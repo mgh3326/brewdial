@@ -15,6 +15,14 @@ Requires=docker.service
 Type=oneshot
 User=opc
 SupplementaryGroups=docker
-Environment=BREWDIAL_BACKUP_ENV=/etc/brewdial/backup-predeploy.env
+# Isolated settings live here, not in a config file: backup-heatwave.sh skips a missing
+# or unreadable BREWDIAL_BACKUP_ENV silently and would fall back to the daily directory
+# and its retention. /dev/null makes the script source nothing, so these values stand.
+# HC_PING_URL is empty on purpose (the healthchecks check belongs to the daily backup).
+Environment=BREWDIAL_BACKUP_ENV=/dev/null
+Environment=BACKUP_DIR=/var/backups/brewdial/predeploy
+Environment=KEEP_DAILY=10
+Environment=KEEP_WEEKLY=0
+Environment=HC_PING_URL=
 ExecStart=/opt/brewdial/deploy/oci/backup-heatwave.sh
 TimeoutStartSec=5min
