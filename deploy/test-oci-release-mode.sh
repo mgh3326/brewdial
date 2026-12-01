@@ -20,6 +20,32 @@ extract_step "Decide automatic release mode" > "$fixture/mode"
 extract_step "Decide mode" > "$fixture/build-mode"
 extract_step "Fast-forward production for automatic release" > "$fixture/advance"
 extract_step "Refuse a stale release" > "$fixture/freshness"
+extract_step "Point production at the pushed digest (exact manifest bytes)" > "$fixture/publish"
+
+# Evaluate the actual build, release, and manifest step conditions over the
+# subset of the Actions expression grammar used by these gates.
+publication_gate() {
+  node - "$workflow" "$1" "$2" <<'JS'
+const [workflow, mode, freshness] = process.argv.slice(2)
+const source = require('node:fs').readFileSync(workflow, 'utf8')
+const evaluate = (expression, needs, steps) => {
+  if (!/^[\w .!&|'=()\n-]+$/.test(expression)) throw new Error('Unexpected gate syntax')
+  const code = expression.trim().replaceAll('needs.auto-mode', 'needs["auto-mode"]')
+  const github = { event_name: 'workflow_run' }
+  return Function('needs', 'steps', 'github', 'cancelled', `return (${code})`)(
+    needs, steps, github, () => false,
+  )
+}
+const needs = { 'auto-mode': { result: 'success', outputs: { mode } } }
+const condition = (job) => source.match(new RegExp(`^  ${job}:\n[\\s\\S]*?^    if: >-\n((?:^      [^\n]+\n)+)`, 'm'))[1]
+const build = evaluate(condition('build'), needs)
+needs.build = { result: build ? 'success' : 'skipped', outputs: { mode: build ? 'deploy' : '' } }
+needs.plan = { result: needs.build.result }
+const release = evaluate(condition('release'), needs)
+const writer = source.match(/^      - name: Point production at the pushed digest[^\n]*\n        if: ([^\n]+)/m)[1]
+console.log([build, release, release && evaluate(writer, needs, { fresh: { outputs: { skip: freshness } } })].join(' '))
+JS
+}
 
 # Interpret the gate's conjunction of equality tests over fixture payload fields.
 eligible() {
@@ -131,10 +157,15 @@ check_mode() {
       -f context=auto-release -f state=pending -f 'description=held: migration — release by hand') "$STATUS_POST"
     grep -Fq "git push origin ${sha}:production" "$GITHUB_STEP_SUMMARY"
     [ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" = "$live" ]
-    [ -z "$(git --git-dir="$fixture/origin" tag)" ]
-    echo "  exit 0, pending status for candidate, backup command present, fixture branch/tag unchanged"
+    [ "$(publication_gate "$actual" false)" = 'false false false' ]
+    echo "  exit 0, pending status, backup command present, branch unchanged, production writer gated"
   else
     [ ! -e "$STATUS_POST" ]
+    if [ "$actual" = release ]; then
+      [ "$(publication_gate "$actual" false)" = 'true true true' ]
+    else
+      [ "$(publication_gate "$actual" false)" = 'false false false' ]
+    fi
   fi
 }
 
@@ -216,6 +247,41 @@ if [ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" != "$n
 fi
 echo 'second clean candidate → fast-forward from first candidate'
 
+# A slow older build is serviced after the newer candidate and cannot rewind it.
+: > "$GITHUB_OUTPUT"
+git checkout -q --detach "$clean"
+bash "$fixture/advance" 2>"$fixture/git.log"
+grep -Fxq skip=true "$GITHUB_OUTPUT"
+[ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" = "$next" ]
+echo 'older build finished after newer candidate → skip without rewinding production'
+
+# Exercise the exact-manifest step with a local registry stub.
+export DIGEST="sha256:$(printf 'fixture manifest' | sha256sum | cut -d' ' -f1)"
+export PUT_LOG="$fixture/production-put" EVENT_NAME=workflow_run IMAGE=registry/fixture GITHUB_ACTOR=fixture GH_TOKEN=fixture
+cat > "$fixture/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+  *'/token?'*) echo '{"token":"fixture"}' ;;
+  *'-X PUT'*) touch "$PUT_LOG" ;;
+  *'-I'*) printf 'docker-content-digest: %s\n' "$DIGEST" ;;
+  *) printf 'fixture manifest' > manifest.bin
+     printf 'content-type: application/vnd.oci.image.manifest.v1+json\n' > headers.txt
+     if [ -n "${REWRITE_MAIN_TO:-}" ]; then
+       git --git-dir="${FIXTURE_REMOTE}" update-ref refs/heads/main "$REWRITE_MAIN_TO"
+     fi ;;
+esac
+STUB
+chmod +x "$fixture/bin/curl"
+git checkout -q --detach "$next"
+[ "$(publication_gate release false)" = 'true true true' ]
+REWRITE_MAIN_TO="$clean" FIXTURE_REMOTE="$fixture/origin" bash "$fixture/publish" 2>"$fixture/git.log"
+[ ! -e "$PUT_LOG" ]
+git --git-dir="$fixture/origin" update-ref refs/heads/main "$main_tip"
+bash "$fixture/publish" 2>"$fixture/git.log"
+[ -e "$PUT_LOG" ]
+echo 'production tag PUT → blocked by main rewrite during manifest fetch, allowed for current candidate'
+
 : > "$GITHUB_OUTPUT"
 git checkout -q --detach "$migration"
 CHECKED_TIP="$live" bash "$fixture/advance" 2>"$fixture/git.log"
@@ -248,3 +314,11 @@ awk '
   END { exit (writers != 2 || unguarded) }
 ' "$workflow"
 echo 'production branch and GHCR tag writers → automatic release mode only'
+
+awk '
+  /group: oci-release-production-tag$/ { group = 1; next }
+  group && /^    permissions:/ { exit }
+  group && /queue: max$/ { retained = 1 }
+  END { exit !retained }
+' "$workflow"
+echo 'shared release group → retain pending candidates when builds finish out of order'

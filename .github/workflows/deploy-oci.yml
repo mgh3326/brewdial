@@ -253,10 +253,13 @@ jobs:
     # Keeps the environment gate (required reviewers, branch rules) on the step
     # that now triggers the host deploy.
     environment: oci-production
-    # Serialize tag updates; a newer queued release can replace a pending one.
+    # Keep pending releases when builds finish out of order.
+    # GitHub supports queue: max; actionlint 1.7.12 needs only its queue-key diagnostic excluded.
+    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs
     concurrency:
       group: oci-release-production-tag
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       packages: write
@@ -358,6 +361,7 @@ jobs:
         env:
           DIGEST: ${{ needs.build.outputs.digest }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "bad digest"; exit 1; }
@@ -369,6 +373,17 @@ jobs:
           curl -fsS -H "Authorization: Bearer ${tok}" -H "Accept: ${accept}" -D headers.txt -o manifest.bin "https://ghcr.io/v2/${repo}/manifests/${DIGEST}"
           ctype="$(awk -F': ' 'tolower($1)=="content-type"{print $2}' headers.txt | tr -d '\r' | tail -1)"
           [ "sha256:$(sha256sum manifest.bin | cut -d' ' -f1)" = "${DIGEST}" ] || { echo "fetched bytes do not match ${DIGEST}"; exit 1; }
+          refs=(production)
+          if [ "$EVENT_NAME" = workflow_run ]; then
+            refs+=(main)
+          fi
+          git fetch --no-tags origin "${refs[@]}"
+          candidate="$(git rev-parse HEAD)"
+          if [ "$candidate" != "$(git rev-parse origin/production)" ] ||
+             { [ "$EVENT_NAME" = workflow_run ] && ! git merge-base --is-ancestor "$candidate" origin/main; }; then
+            echo "Skipping tag update: candidate is no longer current on production or main." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           curl -fsS -X PUT -H "Authorization: Bearer ${tok}" -H "Content-Type: ${ctype}" --data-binary @manifest.bin "https://ghcr.io/v2/${repo}/manifests/production"
           got="$(curl -fsS -I -H "Authorization: Bearer ${tok}" -H "Accept: ${accept}" "https://ghcr.io/v2/${repo}/manifests/production" | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}' | tr -d '\r')"
           [ "${got}" = "${DIGEST}" ] || { echo "production tag points at ${got}, expected ${DIGEST}"; exit 1; }
