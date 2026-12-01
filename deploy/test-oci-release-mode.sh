@@ -67,6 +67,9 @@ git branch production
 echo clean > clean.txt
 commit clean
 clean="$(git rev-parse HEAD)"
+echo next >> clean.txt
+commit next
+next="$(git rev-parse HEAD)"
 echo migration > packages/db/migrations-mysql/new.sql
 commit migration
 migration="$(git rev-parse HEAD)"
@@ -99,6 +102,8 @@ export PATH="$fixture/bin:$PATH"
 export GITHUB_SERVER_URL=/fixture-server GITHUB_REPOSITORY=fixture/repo DEPLOY_RUN_ID=12
 export GITHUB_OUTPUT="$fixture/output" GITHUB_STEP_SUMMARY="$fixture/summary" STATUS_POST="$fixture/status"
 export STATUS_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${DEPLOY_RUN_ID}"
+MIGRATION_PATHS="$(awk '/^  MIGRATION_PATHS: / { paths = 1; next } paths && /^    / { print substr($0, 5); next } paths { exit }' "$workflow")"
+export MIGRATION_PATHS
 
 check_mode() {
   local label="$1" expected="$2" sha="$3" conclusion="$4" branch="$5" event="${6:-workflow_run}" actual
@@ -127,6 +132,7 @@ check_mode() {
 }
 
 check_mode 'success + main + workflow_run + clean' release "$clean" success main
+check_mode 'second clean candidate checked before first releases' release "$next" success main
 check_mode 'failed Deploy stage' skip "$clean" failure main
 check_mode 'non-main Deploy stage' skip "$clean" success feature
 check_mode 'migration since production' held "$migration" success main
@@ -149,12 +155,6 @@ echo 'production push → deploy, current tip accepted'
 
 : > "$GITHUB_OUTPUT"
 git checkout -q --detach "$clean"
-CHECKED_TIP="$older" bash "$fixture/advance" 2>"$fixture/git.log"
-grep -Fxq skip=true "$GITHUB_OUTPUT"
-[ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" = "$live" ]
-echo 'production drift → skip, branch unchanged'
-
-: > "$GITHUB_OUTPUT"
 CHECKED_TIP="$live" bash "$fixture/advance" 2>"$fixture/git.log"
 bash "$fixture/freshness" 2>>"$fixture/git.log"
 grep -Fxq skip=false "$GITHUB_OUTPUT"
@@ -169,6 +169,25 @@ bash "$fixture/freshness" 2>>"$fixture/git.log"
 echo 'retry after branch advance → stale check accepts the same candidate'
 
 : > "$GITHUB_OUTPUT"
+git checkout -q --detach "$next"
+# The old implementation used the first observed tip for both candidates.
+CHECKED_TIP="$live" bash "$fixture/advance" 2>"$fixture/git.log"
+if [ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" != "$next" ]; then
+  echo 'second clean candidate failed to advance after first release'
+  exit 1
+fi
+echo 'second clean candidate → fast-forward from first candidate'
+
+: > "$GITHUB_OUTPUT"
+git checkout -q --detach "$migration"
+CHECKED_TIP="$live" bash "$fixture/advance" 2>"$fixture/git.log"
+grep -Fxq skip=true "$GITHUB_OUTPUT"
+grep -Fxq "repos/${GITHUB_REPOSITORY}/statuses/${migration}" "$STATUS_POST"
+grep -Fxq 'state=pending' "$STATUS_POST"
+[ "$(git --git-dir="$fixture/origin" rev-parse refs/heads/production)" = "$next" ]
+echo 'release-time migration diff → held against current tip'
+
+: > "$GITHUB_OUTPUT"
 git checkout -q --detach "$live"
 bash "$fixture/freshness" 2>"$fixture/git.log"
 grep -Fxq skip=true "$GITHUB_OUTPUT"
@@ -178,3 +197,11 @@ echo 'old production tip → stale check skips'
 # from evicting a pending manual workflow before the mode job can run.
 grep -Fq "github.event_name == 'workflow_run' && format('deploy-oci-candidate-{0}', github.run_id) ||" "$workflow"
 echo 'Deploy stage completions → isolated workflow group before release admission'
+
+awk '
+  /group: oci-release-production-tag$/ { group = 1; next }
+  group && /^    permissions:/ { exit }
+  group && /queue: max$/ { retained = 1 }
+  END { exit !retained }
+' "$workflow"
+echo 'shared release group → retain queued manual jobs'
