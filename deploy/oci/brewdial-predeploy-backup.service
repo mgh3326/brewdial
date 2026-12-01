@@ -1,0 +1,28 @@
+# /etc/systemd/system/brewdial-predeploy-backup.service
+# Backup taken right before shiftgate deploys a new brewdial-api-mysql digest:
+# the shiftgate before_follow hook runs `systemctl start brewdial-predeploy-backup.service`
+# (shiftgate hk 7695). Exit 0 = dump written and checked; non-zero = no deploy this tick.
+# Separate from the daily brewdial-backup.service on purpose: its own directory and
+# count-based retention, and no healthchecks ping, so pre-deploy runs never prune the
+# daily history or mask a failed daily run.
+[Unit]
+Description=BrewDial HeatWave pre-deploy backup (mysqldump, own retention)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=opc
+SupplementaryGroups=docker
+# Isolated settings live here, not in a config file: backup-heatwave.sh skips a missing
+# or unreadable BREWDIAL_BACKUP_ENV silently and would fall back to the daily directory
+# and its retention. /dev/null makes the script source nothing, so these values stand.
+# HC_PING_URL is empty on purpose (the healthchecks check belongs to the daily backup).
+Environment=BREWDIAL_BACKUP_ENV=/dev/null
+Environment=BACKUP_DIR=/var/backups/brewdial/predeploy
+Environment=KEEP_DAILY=10
+Environment=KEEP_WEEKLY=0
+Environment=HC_PING_URL=
+ExecStart=/opt/brewdial/deploy/oci/backup-heatwave.sh
+TimeoutStartSec=5min
