@@ -257,6 +257,7 @@ echo 'older build finished after newer candidate → skip without rewinding prod
 
 # Exercise the exact-manifest step with a local registry stub.
 export DIGEST="sha256:$(printf 'fixture manifest' | sha256sum | cut -d' ' -f1)"
+export LIVE_DIGEST="sha256:$(printf 'previous fixture manifest' | sha256sum | cut -d' ' -f1)"
 export PUT_LOG="$fixture/production-put" EVENT_NAME=workflow_run IMAGE=registry/fixture GITHUB_ACTOR=fixture GH_TOKEN=fixture
 cat > "$fixture/bin/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -264,7 +265,11 @@ set -euo pipefail
 case "$*" in
   *'/token?'*) echo '{"token":"fixture"}' ;;
   *'-X PUT'*) touch "$PUT_LOG" ;;
-  *'-I'*) printf 'docker-content-digest: %s\n' "$DIGEST" ;;
+  *'-I'*) if [ -e "$PUT_LOG" ]; then
+            printf 'docker-content-digest: %s\n' "$DIGEST"
+          else
+            printf 'docker-content-digest: %s\n' "$LIVE_DIGEST"
+          fi ;;
   *) printf 'fixture manifest' > manifest.bin
      printf 'content-type: application/vnd.oci.image.manifest.v1+json\n' > headers.txt
      if [ -n "${REWRITE_MAIN_TO:-}" ]; then
@@ -275,12 +280,20 @@ STUB
 chmod +x "$fixture/bin/curl"
 git checkout -q --detach "$next"
 [ "$(publication_gate release false)" = 'true true true' ]
-REWRITE_MAIN_TO="$clean" FIXTURE_REMOTE="$fixture/origin" bash "$fixture/publish" 2>"$fixture/git.log"
+: > "$GITHUB_STEP_SUMMARY"
+if REWRITE_MAIN_TO="$clean" FIXTURE_REMOTE="$fixture/origin" bash "$fixture/publish" 2>"$fixture/git.log"; then
+  echo 'expected the tag step to fail after main diverged from production'
+  exit 1
+fi
 [ ! -e "$PUT_LOG" ]
+grep -Fxq -- "- production SHA: $next" "$GITHUB_STEP_SUMMARY"
+grep -Fxq -- "- main SHA: $clean" "$GITHUB_STEP_SUMMARY"
+grep -Fxq -- "- live tag digest: $LIVE_DIGEST" "$GITHUB_STEP_SUMMARY"
 git --git-dir="$fixture/origin" update-ref refs/heads/main "$main_tip"
 bash "$fixture/publish" 2>"$fixture/git.log"
 [ -e "$PUT_LOG" ]
-echo 'production tag PUT → blocked by main rewrite during manifest fetch, allowed for current candidate'
+echo 'main rewritten during manifest fetch after branch advance → failure with both SHAs and live digest, no PUT'
+echo 'production tag PUT → allowed after main is restored'
 
 : > "$GITHUB_OUTPUT"
 git checkout -q --detach "$migration"

@@ -379,12 +379,23 @@ jobs:
           fi
           git fetch --no-tags origin "${refs[@]}"
           candidate="$(git rev-parse HEAD)"
-          if [ "$candidate" != "$(git rev-parse origin/production)" ] ||
-             { [ "$EVENT_NAME" = workflow_run ] && ! git merge-base --is-ancestor "$candidate" origin/main; }; then
-            echo "Skipping tag update: candidate is no longer current on production or main." >> "$GITHUB_STEP_SUMMARY"
+          production="$(git rev-parse origin/production)"
+          if [ "$candidate" != "$production" ]; then
+            echo "Skipping tag update: candidate is no longer current on production." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          tag_digest() {
+            curl -fsS -I -H "Authorization: Bearer ${tok}" -H "Accept: ${accept}" "https://ghcr.io/v2/${repo}/manifests/production" |
+              awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}' | tr -d '\r'
+          }
+          if [ "$EVENT_NAME" = workflow_run ] && ! git merge-base --is-ancestor "$candidate" origin/main; then
+            main="$(git rev-parse origin/main)"
+            live_digest="$(tag_digest)" || live_digest=
+            printf 'Release failed: production points to a candidate outside main.\n\n- production SHA: %s\n- main SHA: %s\n- live tag digest: %s\n' \
+              "$production" "$main" "${live_digest:-unavailable}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           curl -fsS -X PUT -H "Authorization: Bearer ${tok}" -H "Content-Type: ${ctype}" --data-binary @manifest.bin "https://ghcr.io/v2/${repo}/manifests/production"
-          got="$(curl -fsS -I -H "Authorization: Bearer ${tok}" -H "Accept: ${accept}" "https://ghcr.io/v2/${repo}/manifests/production" | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}' | tr -d '\r')"
+          got="$(tag_digest)"
           [ "${got}" = "${DIGEST}" ] || { echo "production tag points at ${got}, expected ${DIGEST}"; exit 1; }
           echo "production → ${DIGEST}"
