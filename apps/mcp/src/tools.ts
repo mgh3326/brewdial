@@ -74,7 +74,7 @@ export async function handleCreateRecipe(
       out.possibleDuplicateOf = similar.map((s) => ({ code: s.code, title: s.title, status: s.status }));
       out.note = `비슷한 레시피가 있어요 (${similar
         .map((s) => s.code)
-        .join(', ')}). 의도된 변형이면 supersede_recipe로 계보를 이어도 좋아요.`;
+        .join(', ')}). 의도된 변형이면 set_recipe_parent로 원본에 연결하고, 기존 레시피를 대체할 때만 supersede_recipe를 쓰세요.`;
     }
     if (validation.warnings.length > 0) out.warnings = validation.warnings;
     return jsonResult(out);
