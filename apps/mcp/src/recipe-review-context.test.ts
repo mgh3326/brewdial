@@ -70,7 +70,8 @@ describe('fetchRecipeReview', () => {
     const config: ApiConfig = { baseUrl: 'https://brewdial-review.example', agentToken: 'fixture-token', fetchImpl };
 
     const review = await fetchRecipeReview(config, 'COF-4201' as `COF-${string}`);
-    expect(review?.recipes.map((item) => item.recipe.status)).toEqual(['active', 'reference']);
+    expect(review?.recipes.map((item) => item.status)).toEqual(['reference', 'active']);
+    expect(review?.recipes.map((item) => item.relation)).toEqual(['ancestor', 'self']);
     expect(requestedFeedback).toEqual([
       'https://brewdial-review.example/api/agent/recipes/COF-4201/feedback',
       'https://brewdial-review.example/api/agent/recipes/COF-4200/feedback',
