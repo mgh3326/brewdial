@@ -60,14 +60,46 @@ jobs:
         run: |
           set -euo pipefail
           echo '${{ secrets.GITHUB_TOKEN }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
-          docker push '${{ steps.tags.outputs.sha_tag }}'
+          tag='${{ steps.tags.outputs.sha_tag }}'
+          for attempt in 1 2 3; do
+            if docker push "${tag}"; then
+              break
+            else
+              rc=$?
+              echo "docker push ${tag} failed (attempt ${attempt}/3, exit ${rc})" >&2
+              if [ "${attempt}" -eq 3 ]; then
+                exit "${rc}"
+              fi
+              if [ "${attempt}" -eq 1 ]; then
+                sleep 10
+              else
+                sleep 30
+              fi
+            fi
+          done
 
       - name: Push latest tag to GHCR (main push only)
         if: github.event_name == 'push'
         run: |
           set -euo pipefail
           echo '${{ secrets.GITHUB_TOKEN }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
-          docker push '${{ steps.tags.outputs.latest_tag }}'
+          tag='${{ steps.tags.outputs.latest_tag }}'
+          for attempt in 1 2 3; do
+            if docker push "${tag}"; then
+              break
+            else
+              rc=$?
+              echo "docker push ${tag} failed (attempt ${attempt}/3, exit ${rc})" >&2
+              if [ "${attempt}" -eq 3 ]; then
+                exit "${rc}"
+              fi
+              if [ "${attempt}" -eq 1 ]; then
+                sleep 10
+              else
+                sleep 30
+              fi
+            fi
+          done
 
       - name: Record digest (deployment reference)
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
