@@ -411,6 +411,13 @@ jobs:
             exit 1
           fi
           curl -fsS -X PUT -H "Authorization: Bearer ${tok}" -H "Content-Type: ${ctype}" --data-binary @manifest.bin "https://ghcr.io/v2/${repo}/manifests/production"
-          got="$(tag_digest)"
+          for attempt in 1 2 3 4 5 6 7; do
+            got="$(tag_digest)" || got=
+            [ "${got}" = "${DIGEST}" ] && break
+            echo "production tag check ${attempt}/7: read '${got}'"
+            if [ "${attempt}" -lt 7 ]; then
+              sleep 10
+            fi
+          done
           [ "${got}" = "${DIGEST}" ] || { echo "production tag points at ${got}, expected ${DIGEST}"; exit 1; }
           echo "production → ${DIGEST}"
