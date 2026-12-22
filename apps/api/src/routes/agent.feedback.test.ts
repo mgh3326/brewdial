@@ -1,7 +1,7 @@
 import { request } from '../test/request.js'
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { getDb, closeDb, dbVendor, updateRecipe } from '@brewdial/db'
+import { getDb, closeDb, dbVendor, updateRecipe, withOwnerWrites } from '@brewdial/db'
 
 
 const SEED_SUFFIX = randomUUID().replace(/-/g, '').slice(0, 8)
@@ -30,8 +30,14 @@ beforeAll(async () => {
   await db.insertInto('recipes').values([
     { code: anyStatusCodes.test, method: 'v60', title: 'Agent feedback test-status recipe', status: 'test', owner_id: null },
     { code: anyStatusCodes.reference, method: 'v60', title: 'Agent feedback reference-status recipe', status: 'reference', owner_id: null },
-    { code: anyStatusCodes.owned, method: 'v60', title: 'Agent feedback owned recipe', status: 'active', owner_id: ownerId },
   ]).execute()
+  await withOwnerWrites(db, async (trx) => {
+    await trx.insertInto('recipes').values({
+      code: anyStatusCodes.owned, method: 'v60', title: 'Agent feedback owned recipe', status: 'active', owner_id: ownerId,
+    }).execute()
+    const stored = await trx.selectFrom('recipes').select('owner_id').where('code', '=', anyStatusCodes.owned).executeTakeFirstOrThrow()
+    expect(stored.owner_id).toBe(ownerId)
+  })
 
   // Seed global preferences row if it doesn't exist.
   const existing = await db
