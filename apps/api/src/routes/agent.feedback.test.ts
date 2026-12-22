@@ -6,6 +6,12 @@ import { getDb, closeDb, dbVendor, updateRecipe } from '@brewdial/db'
 
 const SEED_SUFFIX = randomUUID().replace(/-/g, '').slice(0, 8)
 const seededCode = `T-AGFB-${SEED_SUFFIX}`
+const anyStatusCodes = {
+  test: `T-AGFB-${randomUUID().replace(/-/g, '').slice(0, 8)}`,
+  reference: `T-AGFB-${randomUUID().replace(/-/g, '').slice(0, 8)}`,
+  owned: `T-AGFB-${randomUUID().replace(/-/g, '').slice(0, 8)}`,
+}
+const ownerId = randomUUID()
 const createdFeedbackIds: string[] = []
 
 beforeAll(async () => {
@@ -20,6 +26,12 @@ beforeAll(async () => {
     status: 'active',
     owner_id: null,
   }).execute()
+  await db.insertInto('app_users').values({ id: ownerId }).execute()
+  await db.insertInto('recipes').values([
+    { code: anyStatusCodes.test, method: 'v60', title: 'Agent feedback test-status recipe', status: 'test', owner_id: null },
+    { code: anyStatusCodes.reference, method: 'v60', title: 'Agent feedback reference-status recipe', status: 'reference', owner_id: null },
+    { code: anyStatusCodes.owned, method: 'v60', title: 'Agent feedback owned recipe', status: 'active', owner_id: ownerId },
+  ]).execute()
 
   // Seed global preferences row if it doesn't exist.
   const existing = await db
@@ -45,6 +57,8 @@ afterAll(async () => {
   }
   // Clean up seeded recipe.
   await db.deleteFrom('recipes').where('code', '=', seededCode).execute()
+  await db.deleteFrom('recipes').where('code', 'in', Object.values(anyStatusCodes)).execute()
+  await db.deleteFrom('app_users').where('id', '=', ownerId).execute()
   await closeDb()
 })
 
@@ -61,6 +75,34 @@ function agentReq(path: string, options?: RequestInit): Request {
 }
 
 // ─── POST /api/agent/feedback ─────────────────────────────────────────────────
+
+test('GET /api/agent/recipes/:code/feedback returns public-shape feedback for test and reference recipes', async () => {
+  for (const code of [anyStatusCodes.test, anyStatusCodes.reference]) {
+    const create = await request(agentReq('/api/agent/feedback', {
+      method: 'POST',
+      body: JSON.stringify({ recipeCode: code, rawComment: `feedback for ${code}` }),
+    }))
+    expect(create.status).toBe(201)
+    const inserted = await create.json() as Record<string, unknown>
+    createdFeedbackIds.push(inserted.id as string)
+
+    const res = await request(agentReq(`/api/agent/recipes/${code}/feedback`))
+    expect(res.status).toBe(200)
+    const rows = await res.json() as Array<Record<string, unknown>>
+    expect(rows[0]).toMatchObject({
+      id: inserted.id,
+      recipe_code: code,
+      recipeVersion: 1,
+      recipeSnapshot: expect.any(Object),
+      onCurrentVersion: true,
+    })
+  }
+})
+
+test('GET /api/agent/recipes/:code/feedback hides unknown and owned recipes', async () => {
+  expect((await request(agentReq(`/api/agent/recipes/UNKNOWN-${SEED_SUFFIX}/feedback`))).status).toBe(404)
+  expect((await request(agentReq(`/api/agent/recipes/${anyStatusCodes.owned}/feedback`))).status).toBe(404)
+})
 
 test('POST /api/agent/feedback {recipeCode, source:"agent", rawComment} → 201, source=agent', async () => {
   const res = await request(agentReq('/api/agent/feedback', {
@@ -236,5 +278,10 @@ test('POST /api/agent/feedback without agent token → 401', async () => {
 
 test('GET /api/agent/preferences/global without agent token → 401', async () => {
   const res = await request('/api/agent/preferences/global')
+  expect(res.status).toBe(401)
+})
+
+test('GET /api/agent/recipes/:code/feedback without agent token → 401', async () => {
+  const res = await request(`/api/agent/recipes/${anyStatusCodes.test}/feedback`)
   expect(res.status).toBe(401)
 })

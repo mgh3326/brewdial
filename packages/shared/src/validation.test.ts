@@ -610,6 +610,23 @@ describe('validateCreateRecipeInput — ROB-611 grind portability', () => {
   });
 });
 
+describe('validateUpdateRecipeInput — grind drawdown patch', () => {
+  const grind = { target: { brewMethodPosition: 'v60 medium', targetDrawdownSec: 265 } };
+
+  it('does not mirror targetDrawdownSec into targetTimeSec on update', () => {
+    const r = validateUpdateRecipeInput({ params: { grind } });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.params).not.toHaveProperty('targetTimeSec');
+  });
+
+  it('keeps explicit targetTimeSec number and null on update', () => {
+    const number = validateUpdateRecipeInput({ params: { grind, targetTimeSec: 200 } });
+    const remove = validateUpdateRecipeInput({ params: { grind, targetTimeSec: null } });
+    expect(number.ok && number.value.params?.targetTimeSec).toBe(200);
+    expect(remove.ok && remove.value.params?.targetTimeSec).toBeNull();
+  });
+});
+
 describe('validateCreateRecipeInput — ROB-612 dripper portability', () => {
   it('accepts a valid dripperPortability layer', () => {
     const r = validateCreateRecipeInput({

@@ -115,7 +115,7 @@ describe('createBrewdialMcpServer', () => {
       if (requestUrl.endsWith('/api/agent/recipes/COF-4101')) return new Response(JSON.stringify(recipeRow), { status: 200 });
       if (requestUrl.includes('/api/agent/recipes?parentCode=COF-4101')) return new Response('[]', { status: 200 });
       if (requestUrl.endsWith('/api/agent/xbloom-recipe-links')) return new Response('[]', { status: 200 });
-      if (requestUrl.endsWith('/api/recipes/COF-4101/feedback')) return new Response('[]', { status: 200 });
+      if (requestUrl.endsWith('/api/agent/recipes/COF-4101/feedback')) return new Response('[]', { status: 200 });
       if (requestUrl.includes('/api/agent/brews?')) return new Response('[]', { status: 200 });
       throw new Error(`Unexpected fixture request: ${requestUrl}`);
     }) as typeof fetch;
@@ -142,7 +142,7 @@ describe('createBrewdialMcpServer', () => {
       const requestUrl = String(url);
       if (requestUrl.endsWith('/api/agent/recipes/COF-4102')) return new Response(JSON.stringify(recipeRow), { status: 200 });
       if (requestUrl.endsWith('/api/agent/preferences/global')) return new Response('null', { status: 200 });
-      if (requestUrl.endsWith('/api/recipes/COF-4102/feedback')) return new Response('[]', { status: 200 });
+      if (requestUrl.endsWith('/api/agent/recipes/COF-4102/feedback')) return new Response('[]', { status: 200 });
       if (requestUrl.includes('/api/agent/brews?')) return new Response('[]', { status: 200 });
       throw new Error(`Unexpected fixture request: ${requestUrl}`);
     }) as typeof fetch;
