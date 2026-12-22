@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { QUICK_FEEDBACK_TAGS, validateUpdateRecipeInput } from '@brewdial/shared';
 import { createBrewdialMcpServer } from './server.js';
 import { handleListGrinders } from './tools.js';
 import type { ApiConfig } from './config.js';
@@ -24,7 +25,7 @@ const EXPECTED_ANNOTATIONS: Record<string, { readOnlyHint?: boolean; destructive
   link_xbloom_recipe: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   create_recipe: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   create_feedback: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  update_feedback: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  update_feedback: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   update_recipe: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   archive_recipe: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   supersede_recipe: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -210,6 +211,27 @@ describe('createBrewdialMcpServer', () => {
     expect(create.description).toContain('note 태그를 대체');
     const update = tools.find((tool) => tool.name === 'update_recipe')!;
     expect(update.description).toContain('첫 붓기의 값을 전체 추출에 적용');
+  });
+
+  it('advertises input schemas that match what the validators accept', async () => {
+    const { client } = await connect(baseConfig);
+    const { tools } = await client.listTools();
+    type Prop = { description?: string; maxItems?: number; anyOf?: unknown[]; items?: { enum?: string[] }; properties?: Record<string, Prop> };
+    const props = (name: string) => tools.find((t) => t.name === name)!.inputSchema.properties as unknown as Record<string, Prop>;
+
+    // update_recipe: null removes a params key, so every key create accepts must also take null.
+    const createParams = props('create_recipe').params.properties!;
+    const updateParams = props('update_recipe').params.properties!;
+    expect(Object.keys(updateParams)).toEqual(Object.keys(createParams));
+    const removeAll = Object.fromEntries(Object.keys(updateParams).map((key) => [key, null]));
+    expect(validateUpdateRecipeInput({ params: removeAll })).toMatchObject({ ok: true, value: { params: removeAll } });
+    for (const [key, schema] of Object.entries(updateParams)) {
+      expect(schema.anyOf, key).toEqual([createParams[key], { type: 'null' }]);
+    }
+
+    expect(props('update_feedback').quickTags).toMatchObject({ maxItems: 20, items: { enum: [...QUICK_FEEDBACK_TAGS] } });
+    expect(props('create_feedback')).toHaveProperty('comment');
+    expect(props('list_beans')).toEqual({});
   });
 
   it('reports a thrown handler error once through onToolError, then surfaces it as an error', async () => {

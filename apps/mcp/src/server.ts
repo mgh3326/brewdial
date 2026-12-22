@@ -31,7 +31,7 @@ import {
   handleLinkXBloomRecipe,
   type ToolResult
 } from './tools.js';
-import { BEAN_ATTRS_SOURCES, BEAN_FLAVOR_CATEGORIES, TASTE_TAGS } from '@brewdial/shared';
+import { BEAN_ATTRS_SOURCES, BEAN_FLAVOR_CATEGORIES, QUICK_FEEDBACK_TAGS, TASTE_TAGS } from '@brewdial/shared';
 
 export interface BrewdialMcpServerOptions {
   /** Called once per thrown tool-handler error, with the tool name, before the error is rethrown. */
@@ -96,9 +96,9 @@ const PARAMS_SCHEMA = {
                 properties: {
                   grinder: { type: 'string' },
                   grinderId: { type: 'string' },
-                  clicks: { type: ['number', 'string'] },
+                  clicks: { type: ['number', 'string'], description: 'Must be a string when stepless is true, e.g. "1.5 rev".' },
                   stepless: { type: 'boolean' },
-                  source: { type: 'string', enum: ['measured', 'dial-in-start'] }
+                  source: { type: 'string', enum: ['measured', 'dial-in-start'], description: 'measured = this click setting was actually brewed; dial-in-start = an estimated starting point.' }
                 }
               }
             },
@@ -112,6 +112,15 @@ const PARAMS_SCHEMA = {
     targetTimeSec: { type: 'number' }
   }
 } as const;
+
+// update_recipe merges params by top-level key and null removes a key, so every key also takes null.
+const UPDATE_PARAMS_SCHEMA = {
+  type: 'object',
+  description: 'Only the keys you send change. Send null for a key to remove it.',
+  properties: Object.fromEntries(
+    Object.entries(PARAMS_SCHEMA.properties).map(([key, schema]) => [key, { anyOf: [schema, { type: 'null' }] }])
+  )
+};
 
 const DRIPPER_PORTABILITY_SCHEMA = {
   type: 'object',
@@ -183,7 +192,7 @@ const STEPS_SCHEMA = {
       },
       vibrationBefore: { type: 'boolean', description: '붓기 전 xBloom 진동 여부' },
       vibrationAfter: { type: 'boolean', description: '붓기 후 xBloom 진동 여부' },
-      pauseSec: { type: 'integer', minimum: 0, maximum: 127, description: '다음 붓기까지 대기 시간(초). xBloom 기기 한계는 0-127초입니다.' },
+      pauseSec: { type: 'integer', minimum: 0, maximum: 127, description: '다음 붓기까지 대기 시간(초). xBloom 기기 한계는 0-127초입니다. 이 단계의 endSec와 다음 단계의 atSec가 모두 있으면 (다음 atSec - endSec)와 같아야 하며, 다르면 거부됩니다.' },
       tempC: { type: 'number', minimum: 40, maximum: 95, description: 'xBloom 물 온도(°C). 첫 붓기는 params.tempC가 우선하며, 값이 없을 때만 이 값을 사용합니다. 둘 다 제공하면 같은 값이어야 합니다.' },
       note: { type: 'string' }
     },
@@ -199,7 +208,7 @@ const TOOLS: Tool[] = [
 
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     description:
-      '새 커피 레시피를 BrewDial에 저장합니다. 기존 원두에 연결하려면 find_bean으로 찾아 beanSnapshot에 정확한 원두명과 로스터를 넣거나 beanId를 전달하세요. 비슷한 레시피가 있어도 생성은 막히지 않으며, 응답의 possibleDuplicateOf에 경고로 표시됩니다. 의도된 변형은 supersede_recipe로 계보를 연결할 수 있습니다. 각 단계에는 atSec, waterG, note와 선택적 endSec, pourRateGPerSec를 지정합니다. xBloom 레시피는 pattern, rpm, vibrationBefore, vibrationAfter, pauseSec, tempC와 params.bypass를 구조화 필드로 전달하세요. 기기는 레시피당 최대 9회 붓기를 지원하고, rpm은 첫 붓기의 값을 전체 추출에 적용합니다. pauseSec는 0-127초이며 바이패스 물은 5-100ml입니다. 범위 밖 값은 BrewDial이 거부하며, 기기 자체는 100ml 초과 값을 100ml로 제한합니다. 이 필드들은 note 태그를 대체합니다. params.grind는 문자열 또는 구조화 객체 { target: { brewMethodPosition, targetDrawdownSec, microns }, perGrinder: [{ grinder, clicks, source: "measured" }], legacyText }입니다. target에는 brewMethodPosition 또는 targetDrawdownSec가 필요하며 microns는 참고값입니다. perGrinder의 그라인더명은 list_grinders 결과와 정확히 일치해야 앱이 다른 그라인더의 클릭 수로 변환할 수 있습니다. 드리퍼 간 이식성은 dripperPortability = { origin: { dripper, sizeModel? }, anchors: { ratio, tempC, targetDrawdownSec } }로 지정하고 origin.dripper는 list_drippers 결과와 정확히 일치시킵니다. 앱은 드리퍼 크기 적합성, 분쇄도/푸어 방향, 40g 이상 도징의 베드 넘침 경고를 조회 시 계산하므로 params.doseG도 지정하세요.',
+      '새 커피 레시피를 BrewDial에 저장합니다. 기존 원두에 연결하려면 find_bean으로 찾아 beanSnapshot에 정확한 원두명과 로스터를 넣거나 beanId를 전달하세요. 비슷한 레시피가 있어도 생성은 막히지 않으며, 응답의 possibleDuplicateOf에 경고로 표시됩니다. 의도된 변형은 parentCode로 원본에 연결하세요(이미 저장했다면 set_recipe_parent). supersede_recipe는 이전 레시피를 활성 목록에서 내리므로 이전 레시피를 대체할 때만 씁니다. 각 단계에는 atSec, waterG, note와 선택적 endSec, pourRateGPerSec를 지정합니다. xBloom 레시피는 pattern, rpm, vibrationBefore, vibrationAfter, pauseSec, tempC와 params.bypass를 구조화 필드로 전달하세요. 기기는 레시피당 최대 9회 붓기를 지원하고, rpm은 첫 붓기의 값을 전체 추출에 적용합니다. pauseSec는 0-127초이며 바이패스 물은 5-100ml입니다. 범위 밖 값은 BrewDial이 거부하며, 기기 자체는 100ml 초과 값을 100ml로 제한합니다. 이 필드들은 note 태그를 대체합니다. params.grind는 문자열 또는 구조화 객체 { target: { brewMethodPosition, targetDrawdownSec, microns }, perGrinder: [{ grinder, clicks, source: "measured" | "dial-in-start" }], legacyText }입니다. target에는 brewMethodPosition 또는 targetDrawdownSec가 필요하며 microns는 참고값입니다. perGrinder의 그라인더명은 list_grinders 결과와 정확히 일치해야 앱이 다른 그라인더의 클릭 수로 변환할 수 있습니다. 드리퍼 간 이식성은 dripperPortability = { origin: { dripper, sizeModel? }, anchors: { ratio, tempC, targetDrawdownSec } }로 지정하고 origin.dripper는 list_drippers 결과와 정확히 일치시킵니다. 앱은 드리퍼 크기 적합성, 분쇄도/푸어 방향, 도징이 드리퍼의 recommendedDoseRange.maxG를 넘을 때의 베드 넘침 경고를 조회 시 계산하므로 params.doseG도 지정하세요.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -231,7 +240,7 @@ const TOOLS: Tool[] = [
       properties: {
         code: { type: 'string', description: 'Recipe code, format COF-NNNN' },
         title: { type: 'string' },
-        params: PARAMS_SCHEMA,
+        params: UPDATE_PARAMS_SCHEMA,
         steps: STEPS_SCHEMA,
         notes: { type: 'string' },
         intent: { type: 'array', items: { type: 'string' } },
@@ -251,7 +260,7 @@ const TOOLS: Tool[] = [
 
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     description:
-      "Soft-delete or re-status a recipe. Default sets status='archived' so it disappears from the mini-app list/deep links without deleting data. status can also be active/test/superseded/reference.",
+      "Soft-delete or re-status a recipe. Default sets status='archived', which takes the recipe out of the mini-app list and keeps its data; its code still opens. status 'test' or 'reference' also makes the code return not found in the public API. 'active' restores it.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -292,7 +301,7 @@ const TOOLS: Tool[] = [
 
     annotations: { readOnlyHint: true, openWorldHint: false },
     description:
-      'Search existing beans by name/roaster substring. Use it before create_recipe to attach a new recipe onto an existing bean instead of creating a duplicate. Returns id/name/roaster/origin/process/roastLevel + recipeCount (most recipes first).',
+      'Search existing beans by name/roaster substring. Use it before create_recipe to attach a new recipe onto an existing bean instead of creating a duplicate. Returns id/name/roaster/origin/process/roastLevel + recipeCount (most recipes first), plus the attributes set by update_bean_attributes (roastLevelOrd, agtronMin/Max, acidity, body, decaf, flavorCategories, attrsSource, sourceUrl, attrsNotes) when present.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -308,10 +317,10 @@ const TOOLS: Tool[] = [
     title: 'List Beans',
 
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: 'List recently-active beans (no query needed). Same shape as find_bean.',
+    description: 'List every visible bean (no query, no paging). Newest recipe first; beans that have attributes but no recipe yet come last. Same shape as find_bean, which returns a shorter list when you know part of the name.',
     inputSchema: {
       type: 'object',
-      properties: { limit: { type: 'number', description: '1-50, default 20' } }
+      properties: {}
     }
   },
   {
@@ -361,7 +370,7 @@ const TOOLS: Tool[] = [
 
     annotations: { readOnlyHint: true, openWorldHint: false },
     description:
-      'List the dripper registry: canonical name, class (bed_restricted/dripper_restricted/hybrid/immersion), flow-restriction continuum (0 fast/bed-controlled .. 1 slow/dripper-controlled), recommendedDoseRange, and sizeModels (maxDoseG). Use it before create_recipe so dripperPortability.origin.dripper spells the dripper exactly as the registry does — the mini-app derives per-dripper size match + grind/pour direction + the 40g bed-overflow warning at read time from these values.',
+      'List the dripper registry: canonical name, class (bed_restricted/dripper_restricted/hybrid/immersion), flow-restriction continuum (0 fast/bed-controlled .. 1 slow/dripper-controlled), recommendedDoseRange, and sizeModels (maxDoseG). Use it before create_recipe so dripperPortability.origin.dripper spells the dripper exactly as the registry does — the mini-app derives per-dripper size match + grind/pour direction + the bed-overflow warning (dose above recommendedDoseRange.maxG) at read time from these values.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -403,7 +412,7 @@ const TOOLS: Tool[] = [
 
     annotations: { readOnlyHint: true, openWorldHint: false },
     description:
-      'Get recent BrewDial state in one read-only call: the newest recipes (limit, default 5, clamped to 1-20), each with its full feedback list and a feedbackSummary (count, averageOverall, commonDesiredDirections, latestRawComment = the words the user wrote, verbatim, or null, latestComment = a note that may be an agent summary or interpretation, latestQuickTags, latestSource), plus global taste preferences, totals, and guidance — a short list of plain-text hints such as "no feedback yet" or "average overall below 3". Use get_recipe_context to look at one recipe by code.',
+      'Get recent BrewDial state in one read-only call: the newest active recipes (limit, default 5, clamped to 1-20), each with its full feedback list and a feedbackSummary (count, averageOverall, commonDesiredDirections, latestRawComment = the words the user wrote, verbatim, or null, latestComment = a note that may be an agent summary or interpretation, latestQuickTags, latestSource), plus global taste preferences, totals (counts over the returned recipes only, not the whole store), and guidance — a short list of plain-text hints such as "no feedback yet" or "average overall below 3". Use get_recipe_context to look at one recipe by code.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -418,7 +427,7 @@ const TOOLS: Tool[] = [
 
     annotations: { readOnlyHint: true, openWorldHint: false },
     description:
-      'Get one recipe by COF-NNNN code with what is needed to dial it in, read-only: the full recipe, all its feedback, a feedbackSummary, global taste preferences, and a guidance list of plain-text hints. An unknown code returns { found: false, code } rather than an error.',
+      'Get one recipe by COF-NNNN code with what is needed to dial it in, read-only: the full recipe, all its feedback, a feedbackSummary, global taste preferences, a guidance list of plain-text hints, and recentBrews (up to 5 linked xBloom brews, newest first; left out when there are none or they could not be loaded). An unknown code returns { found: false, code } rather than an error.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -431,7 +440,7 @@ const TOOLS: Tool[] = [
     name: 'review_recipe',
     title: '레시피 검토',
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: '레시피 계보와 각 버전의 변경점, 피드백, 추출 기록을 근거로 반환하고 고정 규칙 검사를 제공합니다. rawComment는 운영자가 직접 쓴 문장이고 comment는 에이전트 요약일 수 있습니다. 다음 변경은 호출자가 판단합니다.',
+    description: '레시피 계보와 각 버전의 변경점, 피드백, 추출 기록을 근거로 반환하고 고정 규칙 검사를 제공합니다. rawComment는 운영자가 직접 쓴 문장이고 comment는 에이전트 요약일 수 있습니다. 다음 변경은 호출자가 판단합니다. 계보는 parentCode 연결만 따라가므로 supersede_recipe로만 이은 레시피는 나오지 않습니다. 조상 20개, 후손 50개까지 포함하고 잘리면 lineage.truncated에 표시합니다. 없는 코드는 오류가 아니라 { found: false, code }를 반환합니다.',
     inputSchema: {
       type: 'object',
       properties: { code: { type: 'string', description: '레시피 코드 COF-NNNN' } },
@@ -451,6 +460,7 @@ const TOOLS: Tool[] = [
       properties: {
         recipeCode: { type: 'string', description: 'Recipe code, format COF-NNNN' },
         rawComment: { type: 'string', description: "User's own wording about the brew. Preserved verbatim." },
+        comment: { type: 'string', description: "Your own summary or interpretation, kept apart from the user's words. Does not count as the required content." },
         quickTags: {
           type: 'array',
           items: { type: 'string', enum: ['고소함', '견과류', '쓴맛', '산미', '떫음', '묽음', '진함', '좋았음', '아쉬움'] },
@@ -458,7 +468,7 @@ const TOOLS: Tool[] = [
         },
         ratings: {
           type: 'object',
-          description: 'Optional numeric ratings; same keys as web form.',
+          description: 'Optional ratings. overall is 1 (bad) to 5 (good). The other keys are intensity, 0 (none) to 4 (strong).',
           properties: {
             overall: { type: 'integer', minimum: 1, maximum: 5 },
             sweetness: { type: 'integer', minimum: 0, maximum: 4 },
@@ -489,12 +499,12 @@ const TOOLS: Tool[] = [
   {
     name: 'update_feedback',
     title: 'Update Feedback',
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     description: '저장된 피드백을 수정합니다. ratings와 actual은 키 단위로 병합되고 null인 키는 삭제됩니다. 텍스트와 태그 배열은 전달한 값으로 교체됩니다. expectedUpdatedAt이 오래되면 충돌을 반환하고 dryRun은 저장하지 않고 before/after/changed를 보여줍니다.',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: '피드백 UUID' }, expectedUpdatedAt: { type: 'string' }, dryRun: { type: 'boolean' },
+        id: { type: 'string', description: '피드백 UUID. get_recipe_context의 feedback[].id' }, expectedUpdatedAt: { type: 'string', description: '마지막으로 읽은 feedback[].updatedAt. 저장된 값과 다르면 쓰지 않고 충돌을 반환합니다.' }, dryRun: { type: 'boolean' },
         ratings: {
           type: 'object', additionalProperties: false,
           properties: {
@@ -515,7 +525,7 @@ const TOOLS: Tool[] = [
           }
         },
         rawComment: { type: ['string', 'null'] }, comment: { type: ['string', 'null'] },
-        quickTags: { type: ['array', 'null'], items: { type: 'string' } },
+        quickTags: { type: ['array', 'null'], maxItems: 20, items: { type: 'string', enum: [...QUICK_FEEDBACK_TAGS] } },
         desiredDirection: { type: ['array', 'null'], items: { type: 'string' } },
         nextHint: { type: ['array', 'null'], items: { type: 'string' } }
       }, required: ['id']
