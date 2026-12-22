@@ -23,7 +23,7 @@ describe('fetchRecipeReview', () => {
       if (url.endsWith('/api/agent/recipes/COF-4101')) body = recipeRow;
       else if (url.includes('/api/agent/recipes?parentCode=')) body = [];
       else if (url.endsWith('/api/agent/xbloom-recipe-links')) body = [];
-      else if (url.endsWith('/api/recipes/COF-4101/feedback')) body = [];
+      else if (url.endsWith('/api/agent/recipes/COF-4101/feedback')) body = [];
       else if (url.includes('/api/agent/brews?')) body = brewIds.map((xbloomBrewId, index) => ({
         xbloomBrewId, brewedAt: `2026-11-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`, brewTimeSec: 200,
         recipeName: 'Concurrency fixture', xbloomRecipeId: '7001', totalWaterMl: 250, finalCupG: 220,
@@ -45,6 +45,37 @@ describe('fetchRecipeReview', () => {
     expect(review?.recipes[0]?.brews.count).toBe(24);
     expect(maxActive).toBeGreaterThan(1);
     expect(maxActive).toBeLessThanOrEqual(RECIPE_REVIEW_LIMITS.maxConcurrentApiRequests);
+  });
+
+  it('reviews an active recipe with a reference ancestor and reads feedback through the agent route', async () => {
+    const requestedFeedback: string[] = [];
+    const recipeRow = (code: string, status: string, parent_code: string | null) => ({
+      id: `recipe:${code}`, code, method: 'v60', title: code, version: 1, params: {}, steps: [],
+      bean_id: null, bean_snapshot: null, intent: null, notes: null, adjustment_from_previous: null,
+      created_by: 'agent', status, supersedes: null, superseded_by: null, parent_code,
+      created_at: '2026-11-01T00:00:00.000Z', updated_at: '2026-11-01T00:00:00.000Z',
+    });
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      let body: unknown;
+      if (url.endsWith('/api/agent/recipes/COF-4201')) body = recipeRow('COF-4201', 'active', 'COF-4200');
+      else if (url.endsWith('/api/agent/recipes/COF-4200')) body = recipeRow('COF-4200', 'reference', null);
+      else if (url.includes('/api/agent/recipes?parentCode=')) body = [];
+      else if (url.endsWith('/api/agent/xbloom-recipe-links')) body = [];
+      else if (url.includes('/api/agent/recipes/') && url.endsWith('/feedback')) { requestedFeedback.push(url); body = []; }
+      else if (url.includes('/api/agent/brews?')) body = [];
+      else throw new Error(`Unexpected fixture request: ${url}`);
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    const config: ApiConfig = { baseUrl: 'https://brewdial-review.example', agentToken: 'fixture-token', fetchImpl };
+
+    const review = await fetchRecipeReview(config, 'COF-4201' as `COF-${string}`);
+    expect(review?.recipes.map((item) => item.status)).toEqual(['reference', 'active']);
+    expect(review?.recipes.map((item) => item.relation)).toEqual(['ancestor', 'self']);
+    expect(requestedFeedback).toEqual([
+      'https://brewdial-review.example/api/agent/recipes/COF-4201/feedback',
+      'https://brewdial-review.example/api/agent/recipes/COF-4200/feedback',
+    ]);
   });
 
   it('allows a later request after a burst larger than the concurrency limit', async () => {

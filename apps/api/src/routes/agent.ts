@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
-import { getDb, insertAgentRecipe, getRecipeAnyStatus, updateRecipe, setRecipeStatus, supersedeRecipe, insertAgentFeedback, updateFeedback, RecipeNotFoundError, getGlobalPreference, setGlobalPreference, updateBeanAttributes, resyncBeanIdentity, insertBeanPurchaseLink, insertXBloomBrews, upsertXBloomRecipeLink, listXBloomRecipeLinks, listXBloomBrews, getXBloomBrew, listPriorXBloomBrewMetrics, recipeExists, listRecipeChildren, setRecipeParent } from '@brewdial/db'
+import { mapFeedbackRow } from './feedback.js'
+import { getDb, insertAgentRecipe, getRecipeAnyStatus, updateRecipe, setRecipeStatus, supersedeRecipe, insertAgentFeedback, updateFeedback, RecipeNotFoundError, getGlobalPreference, setGlobalPreference, updateBeanAttributes, resyncBeanIdentity, insertBeanPurchaseLink, insertXBloomBrews, upsertXBloomRecipeLink, listXBloomRecipeLinks, listXBloomBrews, getXBloomBrew, listPriorXBloomBrewMetrics, recipeExists, listRecipeChildren, setRecipeParent, listFeedbackByRecipe } from '@brewdial/db'
 import { validateCreateRecipeInput, validateUpdateBeanAttributesInput, validateCreateBeanPurchaseLinkInput, validateUpdatePreferencesInput, validateUpdateRecipeControls, validateUpdateFeedbackInput, validateActualBrewParams, validateXBloomBrew, parseXBloomBrewRecord, hintXBloomBrewAnomaly, isRecipeCode } from '@brewdial/shared'
 import type { XBloomBrew } from '@brewdial/shared'
 
@@ -144,6 +145,16 @@ agentRouter.get('/recipes/:code', async (c) => {
   const row = await getRecipeAnyStatus(db, code)
   if (!row) return c.json({ error: 'not found' }, 404)
   return c.json(row)
+})
+
+// GET /agent/recipes/:code/feedback — feedback for any-status public recipes.
+agentRouter.get('/recipes/:code/feedback', async (c) => {
+  const db = getDb()
+  const code = c.req.param('code')
+  const recipe = await getRecipeAnyStatus(db, code)
+  if (!recipe || recipe.owner_id !== null) return c.json({ error: 'recipe not found' }, 404)
+  const rows = await listFeedbackByRecipe(db, code)
+  return c.json(rows.map(mapFeedbackRow))
 })
 
 // PATCH /agent/recipes/:code — update editable fields; version is bumped by 1.

@@ -100,29 +100,46 @@ describe('createBrewdialMcpServer', () => {
     expect(globalSpy).not.toHaveBeenCalled();
   });
 
-  it('review_recipe uses only GET requests and is annotated read-only', async () => {
+  it('review_recipe includes a reference ancestor and uses agent feedback GETs', async () => {
     const calls: Array<{ url: string; method: string }> = [];
+    const referenceRow = {
+      id: 'recipe:COF-4100', code: 'COF-4100', method: 'v60', title: 'Reference ancestor', version: 1,
+      params: {}, steps: [], bean_id: null, bean_snapshot: null, intent: null, notes: null,
+      adjustment_from_previous: null, created_by: 'agent', status: 'reference', supersedes: null,
+      superseded_by: null, parent_code: null, created_at: '2026-10-01T00:00:00.000Z', updated_at: '2026-10-01T00:00:00.000Z'
+    };
     const recipeRow = {
       id: 'recipe:COF-4101', code: 'COF-4101', method: 'v60', title: 'Synthetic review fixture', version: 1,
       params: {}, steps: [], bean_id: null, bean_snapshot: null, intent: null, notes: null,
       adjustment_from_previous: null, created_by: 'agent', status: 'active', supersedes: null,
-      superseded_by: null, parent_code: null, created_at: '2026-11-01T00:00:00.000Z', updated_at: '2026-11-01T00:00:00.000Z'
+      superseded_by: null, parent_code: 'COF-4100', created_at: '2026-11-01T00:00:00.000Z', updated_at: '2026-11-01T00:00:00.000Z'
     };
     const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
       const requestUrl = String(url);
       const method = init?.method ?? 'GET';
       calls.push({ url: requestUrl, method });
       if (requestUrl.endsWith('/api/agent/recipes/COF-4101')) return new Response(JSON.stringify(recipeRow), { status: 200 });
+      if (requestUrl.endsWith('/api/agent/recipes/COF-4100')) return new Response(JSON.stringify(referenceRow), { status: 200 });
       if (requestUrl.includes('/api/agent/recipes?parentCode=COF-4101')) return new Response('[]', { status: 200 });
+      if (requestUrl.includes('/api/agent/recipes?parentCode=COF-4100')) return new Response('[]', { status: 200 });
       if (requestUrl.endsWith('/api/agent/xbloom-recipe-links')) return new Response('[]', { status: 200 });
-      if (requestUrl.endsWith('/api/recipes/COF-4101/feedback')) return new Response('[]', { status: 200 });
+      if (requestUrl.endsWith('/api/agent/recipes/COF-4101/feedback')) return new Response('[]', { status: 200 });
+      if (requestUrl.endsWith('/api/agent/recipes/COF-4100/feedback')) return new Response('[]', { status: 200 });
       if (requestUrl.includes('/api/agent/brews?')) return new Response('[]', { status: 200 });
       throw new Error(`Unexpected fixture request: ${requestUrl}`);
     }) as typeof fetch;
     const { client } = await connect({ ...baseConfig, fetchImpl });
     const result = await client.callTool({ name: 'review_recipe', arguments: { code: 'COF-4101' } });
     expect(result.isError).not.toBe(true);
-    expect(JSON.parse((result as unknown as { content: Array<{ text: string }> }).content[0]!.text).lineage.nodes).toHaveLength(1);
+    const output = JSON.parse((result as unknown as { content: Array<{ text: string }> }).content[0]!.text);
+    expect(output.lineage.nodes.map((node: { status: string; relation: string }) => [node.status, node.relation])).toEqual([
+      ['reference', 'ancestor'],
+      ['active', 'self'],
+    ]);
+    expect(calls.filter((call) => call.url.endsWith('/feedback')).map((call) => call.url)).toEqual([
+      `${baseConfig.baseUrl}/api/agent/recipes/COF-4101/feedback`,
+      `${baseConfig.baseUrl}/api/agent/recipes/COF-4100/feedback`,
+    ]);
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((call) => call.method === 'GET')).toBe(true);
     const { tools } = await client.listTools();
@@ -142,7 +159,7 @@ describe('createBrewdialMcpServer', () => {
       const requestUrl = String(url);
       if (requestUrl.endsWith('/api/agent/recipes/COF-4102')) return new Response(JSON.stringify(recipeRow), { status: 200 });
       if (requestUrl.endsWith('/api/agent/preferences/global')) return new Response('null', { status: 200 });
-      if (requestUrl.endsWith('/api/recipes/COF-4102/feedback')) return new Response('[]', { status: 200 });
+      if (requestUrl.endsWith('/api/agent/recipes/COF-4102/feedback')) return new Response('[]', { status: 200 });
       if (requestUrl.includes('/api/agent/brews?')) return new Response('[]', { status: 200 });
       throw new Error(`Unexpected fixture request: ${requestUrl}`);
     }) as typeof fetch;

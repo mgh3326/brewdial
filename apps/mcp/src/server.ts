@@ -317,7 +317,7 @@ const TOOLS: Tool[] = [
     title: 'List Beans',
 
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: 'List every visible bean (no query, no paging). Newest recipe first; beans that have attributes but no recipe yet come last. Same shape as find_bean, which returns a shorter list when you know part of the name.',
+    description: 'List every visible bean (no query, no paging). Newest active public recipe first; beans without one come last. Same shape as find_bean, which returns a shorter list when you know part of the name.',
     inputSchema: {
       type: 'object',
       properties: {}

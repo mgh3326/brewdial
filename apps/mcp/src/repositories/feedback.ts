@@ -41,10 +41,10 @@ export async function listFeedbackForRecipe(
   recipeCode: RecipeCode,
   fetchImpl: typeof fetch = fetch
 ): Promise<FeedbackDoc[]> {
-  // GET /api/recipes/:code/feedback — public read endpoint.
+  // GET /api/agent/recipes/:code/feedback — any-status public recipe read.
   const rows = await getJson<FeedbackRow[]>(
     config,
-    `/api/recipes/${encodeURIComponent(recipeCode)}/feedback`,
+    `/api/agent/recipes/${encodeURIComponent(recipeCode)}/feedback`,
     '',
     fetchImpl
   );

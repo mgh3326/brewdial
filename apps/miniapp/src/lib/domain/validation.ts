@@ -123,7 +123,8 @@ function validateBeanSnapshot(
 
 function validateRecipeParams(
   raw: unknown,
-  errors: string[]
+  errors: string[],
+  mirrorDrawdown = true
 ): RecipeParams | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) {
@@ -198,7 +199,7 @@ function validateRecipeParams(
         out.grind = spec;
         // Mirror the cross-grinder invariant into the canonical drawdown field so
         // dedup (ROB-610) stays field-correct with no future params rewrite.
-        if (spec.target.targetDrawdownSec !== undefined && out.targetTimeSec === undefined) {
+        if (mirrorDrawdown && spec.target.targetDrawdownSec !== undefined && out.targetTimeSec === undefined) {
           out.targetTimeSec = spec.target.targetDrawdownSec;
         }
       }
@@ -215,14 +216,14 @@ function validateRecipeParamsPatch(
   raw: unknown,
   errors: string[]
 ): RecipeParamsPatch | undefined {
-  if (!isPlainObject(raw)) return validateRecipeParams(raw, errors);
+  if (!isPlainObject(raw)) return validateRecipeParams(raw, errors, false);
   const present: Record<string, unknown> = {};
   const removals: string[] = [];
   for (const [key, value] of Object.entries(raw)) {
     if (value === null && RECIPE_PARAM_NULLABLE_KEYS.has(key)) removals.push(key);
     else present[key] = value;
   }
-  const out: RecipeParamsPatch = { ...validateRecipeParams(present, errors) };
+  const out: RecipeParamsPatch = { ...validateRecipeParams(present, errors, false) };
   for (const key of removals) Object.assign(out, { [key]: null });
   return out;
 }
