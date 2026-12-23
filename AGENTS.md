@@ -5,7 +5,7 @@ Agent-friendly coffee recipe and dial-in system. pnpm workspace, Node >= 22.
 ## Layout
 
 - `apps/api` — Hono 기반 Node API. 프로덕션에서 MySQL을 사용
-- `apps/mcp` — MCP server (stdio)
+- `apps/mcp` — MCP server (stdio). 같은 도구를 `apps/api`가 `/mcp`(Streamable HTTP, Cloudflare Access 인증)로도 서빙
 - `apps/miniapp` — 앱인토스 미니앱 (Vite SPA, `web:build` → `.ait`). `src/lib/domain/*`은 `packages/shared`에서 생성한 사본
 - `packages/db` — schema, migrations (`db:migrate`), codegen
 - `packages/shared` — 공용 타입/로직

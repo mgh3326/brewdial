@@ -50,7 +50,7 @@ flowchart LR
   end
 
   subgraph mcp [Agent process]
-    MCP["apps/mcp — MCP server stdio<br/>13 tools → HTTP agent surface"]
+    MCP["apps/mcp — MCP server stdio<br/>tools → HTTP agent surface"]
   end
 
   WEB --> CF_ACCESS
@@ -95,7 +95,7 @@ Its HTTP contract tests run against the Node service in CI.
 ```text
 apps/
   api/        # @brewdial/api — Hono Node HTTP API (production)
-  mcp/        # @brewdial/mcp — MCP server over stdio (13 tools)
+  mcp/        # @brewdial/mcp — MCP server (stdio bin; also served by apps/api at /mcp)
   miniapp/    # @brewdial/miniapp — React + Vite SPA (+ App-in-Toss build)
 packages/
   db/         # @brewdial/db — Kysely repositories + MySQL migrations (migrations-mysql/)
@@ -110,11 +110,16 @@ Notable API details:
 - `GET /api/db/health` — `SELECT 1` against MySQL.
 - `/api/agent/*` — agent/admin writes; requires `Authorization: Bearer <AGENT_TOKEN>`.
 
-MCP tools (stdio): `create_recipe`, `update_recipe`, `archive_recipe`,
-`supersede_recipe`, `find_bean`, `list_beans`, `update_bean_attributes`,
-`list_grinders`, `list_drippers`, `get_recent_context`, `get_recipe_context`,
-`create_feedback`, `update_preferences`. The MCP client adds the server name as
-a namespace, so no prefix is needed.
+MCP tools: `create_recipe`, `update_recipe`, `archive_recipe`,
+`set_recipe_parent`, `supersede_recipe`, `find_bean`, `list_beans`,
+`update_bean_attributes`, `list_grinders`, `list_drippers`, `list_brews`,
+`get_brew`, `link_xbloom_recipe`, `get_recent_context`, `get_recipe_context`,
+`review_recipe`, `create_feedback`, `update_feedback`, `update_preferences`.
+The MCP client adds the server name as a namespace, so no prefix is needed.
+
+The same tools are served two ways: the stdio bin in `apps/mcp`, and Streamable
+HTTP at `/mcp` on the API, which is behind Cloudflare Access (setup:
+`docs/runbooks/mcp-chatgpt.md`).
 
 The server is also importable as `@brewdial/mcp/server`, which exports
 `createBrewdialMcpServer(api, opts?)`. Pass `fetchImpl` in `api` to route every
