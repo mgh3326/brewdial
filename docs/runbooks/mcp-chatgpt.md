@@ -42,7 +42,7 @@
 6. **검증.**
    - `https://<mcp-hostname>/.well-known/oauth-authorization-server` → `200`
    - 인증 없이 `POST https://<mcp-hostname>/mcp` → `401`, 본문 `{"error":"unauthorized"}`
-   - ChatGPT 커넥터를 추가한 뒤 도구 목록에 13개가 보인다.
+   - ChatGPT 커넥터를 추가한 뒤 도구 목록이 `README.md`의 MCP 도구 목록과 같다.
 7. **롤백.** 둘 중 하나로 되돌린다.
    - 터널 ingress에서 `<mcp-hostname>` 규칙을 제거하고 cloudflared를 재시작한다.
    - 또는 환경 파일에서 세 변수 중 하나를 비우고 현재 활성 서비스를 재시작한다. HeatWave 전환 뒤 PostgreSQL 서비스로 롤백한다면 MCP 인증 변수를 기존 서비스 환경 파일에도 유지한다. 그러면 `/mcp`는 `503`을 낸다.
